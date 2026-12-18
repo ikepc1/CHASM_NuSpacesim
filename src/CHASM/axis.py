@@ -668,38 +668,86 @@ def vector_magnitude(vectors: np.ndarray) -> np.ndarray:
     return np.sqrt((vectors**2).sum(axis = -1))
 
 class LateralSpread:
-    '''This class interacts with the table of NKG universal lateral distributions
+    '''This class interacts with the table of the shares of a step's Cherenkov
+    light given to each ring of sample points around the shower axis.
+
+    The table, n_t_delta_lX_above_threshold.npz (made by
+    tools/make_lateral_above_threshold.py in JEM-EUSO Offline), weights Lafebre
+    et al.'s energy dependent lateral distribution by the Cherenkov yield of
+    the e+- above the local threshold, so the shares depend on the stage and on
+    n - 1 (delta). It holds:
+    ts: stages (81, -20 to 20)
+    ds: values of n - 1 (36, 1e-7 to 3.2e-4, log spaced)
+    lXs: ring radii, ln(X / Moliere radius) (14, -5.75 to 0.75 by 0.5, the
+    centres of the bins of ShowerSimulation.lX_intervals)
+    n_t_delta_lX: shares (stage, delta, lX), each set of 14 adding up to 1
+
+    The shares are interpolated linearly in the stage and in ln(delta), as in
+    NKGDistributionTable::Fractions (SampleNKGDist.cc) in Offline. Beyond the
+    table the nearest edge of it is used.
     '''
-    with as_file(files('CHASM.data')/'n_t_lX_of_t_lX.npz') as file:
+    with as_file(files('CHASM.data')/'n_t_delta_lX_above_threshold.npz') as file:
         lx_table = np.load(file)
+        t = lx_table['ts']
+        log_delta = np.log(lx_table['ds'])
+        lX = lx_table['lXs']
+        n_t_delta_lX = lx_table['n_t_delta_lX']
 
-    t = lx_table['ts']
-    lX = lx_table['lXs']
-    n_t_lX_of_t_lX = lx_table['n_t_lX_of_t_lX']
-
-    @classmethod
-    def get_t_indices(cls, input_t: np.ndarray) -> np.ndarray:
-        '''This method returns the indices of the stages in the table closest to
-        the input stages.
+    @staticmethod
+    def bracket(grid: np.ndarray, values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        '''This method returns the index i of the interval [grid[i], grid[i+1]]
+        holding each value and where the value is in it, from 0 to 1. Beyond
+        the grid, and for NaN, the nearest end of it (NaN goes to the start).
         '''
-        return np.abs(input_t[:, np.newaxis] - cls.t).argmin(axis=1)
+        values = np.asarray(values, dtype=float)
+        i = np.clip(np.searchsorted(grid, values, side='right') - 1, 0, grid.size - 2)
+        frac = np.clip((values - grid[i]) / (grid[i + 1] - grid[i]), 0., 1.)
+        is_nan = np.isnan(values)
+        return np.where(is_nan, 0, i), np.where(is_nan, 0., frac)
+
+    @staticmethod
+    def get_log_deltas(input_deltas: np.ndarray) -> np.ndarray:
+        '''This method returns ln(delta). delta <= 0 (and NaN) has no logarithm
+        and goes below the table.
+        '''
+        deltas = np.asarray(input_deltas, dtype=float)
+        log_deltas = np.full(deltas.shape, -np.inf)
+        positive = deltas > 0.
+        log_deltas[positive] = np.log(deltas[positive])
+        return log_deltas
 
     @classmethod
     def get_lX_index(cls, input_lX: float) -> np.ndarray:
-        '''This method returns the index closest to the input lX within the 5
+        '''This method returns the index closest to the input lX within the 14
         tabulated lX values.
         '''
         return np.abs(input_lX - cls.lX).argmin()
 
     @classmethod
-    def nch_fractions(cls, input_ts: np.ndarray, input_lX: float) -> np.ndarray:
-        '''This method returns the fraction of charged particles at distance
-        exp(lX) moliere units from the shower axis at an array of stages
-        (input_ts).
+    def fractions(cls, input_ts: np.ndarray, input_deltas: np.ndarray) -> np.ndarray:
+        '''This method returns the share of a step's Cherenkov light given to
+        each of the tabulated rings (lX) at an array of stages (input_ts) and
+        corresponding values of n - 1 (input_deltas).
+
+        Returns: numpy array of shape (# of stages, # of tabulated lX), each
+        row adding up to 1.
         '''
-        t_indices = cls.get_t_indices(input_ts)
-        lX_index = cls.get_lX_index(input_lX)
-        return cls.n_t_lX_of_t_lX[t_indices,lX_index]
+        i, a = cls.bracket(cls.t, input_ts)
+        j, b = cls.bracket(cls.log_delta, cls.get_log_deltas(input_deltas))
+        a = a[..., np.newaxis]
+        b = b[..., np.newaxis]
+        table = cls.n_t_delta_lX
+        return ((1 - a) * ((1 - b) * table[i, j] + b * table[i, j + 1]) +
+                a * ((1 - b) * table[i + 1, j] + b * table[i + 1, j + 1]))
+
+    @classmethod
+    def nch_fractions(cls, input_ts: np.ndarray, input_deltas: np.ndarray, input_lX: float) -> np.ndarray:
+        '''This method returns the share of the charged particles (weighted by
+        their Cherenkov light) given to the ring exp(lX) moliere units from the
+        shower axis at an array of stages (input_ts) and corresponding values
+        of n - 1 (input_deltas).
+        '''
+        return cls.fractions(input_ts, input_deltas)[..., cls.get_lX_index(input_lX)]
 
 def axis_to_mesh(lX: float, axis: Axis, shower: Shower, N_ring: int = 20) -> tuple:
     '''This function takes an shower axis and creates a 3d mesh of points around
@@ -721,8 +769,8 @@ def axis_to_mesh(lX: float, axis: Axis, shower: Shower, N_ring: int = 20) -> tup
     X_to_m = X * axis.moliere_radius
     X_to_m[X_to_m>axis.params.MAX_RING_SIZE] = axis.params.MAX_RING_SIZE
     axis_t = shower.stage(axis.X)
-    total_nch = shower.profile(axis.X) * LateralSpread.nch_fractions(axis_t,lX)
     axis_d = axis.delta
+    total_nch = shower.profile(axis.X) * LateralSpread.nch_fractions(axis_t, axis_d, lX)
     axis_dr = axis.dr
     axis_altitude = axis.altitude
     r = axis.r

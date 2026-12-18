@@ -532,6 +532,7 @@ class ShowerSimulation:
             table_interval = self.find_nearest_interval(meshaxis.lX)
             gg = self.ggs[table_interval]
             y = self.yield_files[table_interval]
+            # y = self.linear_y
             signal = Signal(meshshower,meshaxis,self.counters,self.y,gg,y)
             curved_correction = meshaxis.get_curved_atm_correction(self.counters)
 

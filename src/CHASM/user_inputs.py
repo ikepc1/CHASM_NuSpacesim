@@ -18,11 +18,11 @@ class AxisParamContainer:
     element_type: str = field(init=False, default='axis', repr=False)
     maximum_altitude: float = 84852
     N_POINTS: int = 1000
-    N_IN_RING: int = 3
+    N_IN_RING: int = 10
     MIN_CHARGED_PARTICLES: float = 1.e-4 #number of charged particles for a step to be considered in cherenkov calcs as a fraction of Nmax
     ATM: Atmosphere = CorsikaAtmosphere()
     # ATM: Atmosphere = USStandardAtmosphere()
-    MAX_RING_SIZE: float = 300.
+    MAX_RING_SIZE: float = 1000.
 
 @dataclass
 class DownwardAxis(AxisParamContainer):
